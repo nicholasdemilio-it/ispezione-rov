@@ -81,16 +81,17 @@ def pulisci_testo_ia(testo_grezzo):
     testo = re.sub(r'__(.*?)__', r'\1', testo)
     testo = re.sub(r'`(.*?)`', r'\1', testo)
     
-    # Cattura sia "1.99 m" che "[1.99 m]" forzando il punto elenco
-    testo = re.sub(r'^\s*\[?(\d+\.\d+\s*m.*?\|)', r'• [\1', testo, flags=re.MULTILINE)
+    # Forza il pallino elenco sia su formati metrici ("1100.50 m") sia su formati chilometrici ("KP 1.100")
+    testo = re.sub(r'^\s*\[?((?:KP\s*)?\d+\.\d+.*?\|)', r'• \1', testo, flags=re.MULTILINE)
     testo = re.sub(r'^\s*[-*•]\s+', '• ', testo, flags=re.MULTILINE)
     
     return testo.strip()
 
-def estrai_frame_salienti(video_path, frame_per_secondo=1):
+def estrai_frame_salienti(video_path, frame_per_secondo=1, soglia_movimento=1.8):
     """
-    Copertura 100% (1 foto al secondo).
-    Comprime i frame in JPEG istantaneo per salvare la RAM.
+    Estrae 1 frame al secondo ma SCARTA i frame in cui il ROV/Carrello è fermo
+    (Anti-Stazionamento tramite differenza pixel OpenCV).
+    Inietta il timestamp reale per dare un ancoraggio temporale certo all'IA.
     """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened(): return []
@@ -101,23 +102,50 @@ def estrai_frame_salienti(video_path, frame_per_secondo=1):
     frame_interval = max(1, int(fps / frame_per_secondo))
     
     frames_estratti = []
+    prev_gray = None
     count = 0
+    
     while True:
         success, frame = cap.read()
         if not success: break
             
         if count % frame_interval == 0:
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            img_pil = Image.fromarray(frame_rgb)
-            img_pil.thumbnail((800, 800)) 
+            # Controllo movimento (escludendo le bande OSD sopra e sotto)
+            h, w, _ = frame.shape
+            roi_centrale = frame[int(h*0.15):int(h*0.85), :]
+            gray = cv2.cvtColor(roi_centrale, cv2.COLOR_BGR2GRAY)
+            gray = cv2.GaussianBlur(gray, (21, 21), 0)
             
-            buffer = io.BytesIO()
-            img_pil.save(buffer, format="JPEG", quality=70)
+            is_moving = True
+            if prev_gray is not None:
+                diff = cv2.absdiff(prev_gray, gray)
+                score_movimento = diff.mean()
+                # Se la scena è quasi identica al secondo precedente, il mezzo è fermo
+                if score_movimento < soglia_movimento and len(frames_estratti) > 0:
+                    is_moving = False
             
-            frames_estratti.append({
-                "mime_type": "image/jpeg",
-                "data": buffer.getvalue()
-            })
+            if is_moving:
+                prev_gray = gray
+                secondi_video = int(count / fps)
+                minuti = secondi_video // 60
+                sec = secondi_video % 60
+                timestamp_str = f"{minuti:02d}:{sec:02d}"
+                
+                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                img_pil = Image.fromarray(frame_rgb)
+                # Risoluzione 1024px per rendere nitidi i numeri OSD (KP, DEPTH, DOL)
+                img_pil.thumbnail((1024, 1024)) 
+                
+                buffer = io.BytesIO()
+                img_pil.save(buffer, format="JPEG", quality=80)
+                
+                frames_estratti.append({
+                    "timestamp": timestamp_str,
+                    "img": {
+                        "mime_type": "image/jpeg",
+                        "data": buffer.getvalue()
+                    }
+                })
         count += 1
         
     cap.release()
@@ -140,7 +168,7 @@ if not st.session_state['logged_in']:
             st.session_state['do_login'] = False
             
             # ACCESSO ADMIN
-            if username == "Hydroadmin45" and password == "Hydremilio.368":
+            if username == st.secrets["ADMIN_USER"] and password == st.secrets["ADMIN_PASS"]:
                 st.session_state['logged_in'] = True
                 st.session_state['is_admin'] = True
                 st.rerun()
@@ -410,24 +438,33 @@ else:
                     style_firma_eb = ParagraphStyle('FirmaEB', parent=styles_eb['Normal'], fontSize=7.5, leading=9.5, spaceAfter=8, textColor=colors.HexColor("#334155"), fontName="Helvetica-Oblique")
                     
                     story_eb = [
-                        Paragraph("<b>ACCORDO DI PROVA (TRIAL) CON CONVERSIONE IN ABBONAMENTO SaaS B2B</b>", style_titolo_eb),
-                        Paragraph("<b>HydroAegis AI – Piattaforma IA per Ispezioni e Certificazione Forense</b>", style_testo_eb),
+                        Paragraph("<b>CONTRATTO DI PROVA GRATUITA (TRIAL) E CONVERSIONE IN ABBONAMENTO SaaS B2B</b>", style_titolo_eb),
+                        Spacer(1, 6),
+                        Paragraph("Con il presente accordo privato, da valere a tutti gli effetti di legge,", style_testo_eb),
                         Spacer(1, 4),
-                        Paragraph(f"<b>1. DATI DEL COMMITTENTE:</b><br/>• Ragione Sociale: {cli_nome_eb}<br/>• P.IVA / C.F.: {cli_piva_eb}<br/>• Email Referente: {cli_email_eb}", style_testo_eb),
+                        Paragraph("<b>TRA</b>", style_testo_eb),
+                        Paragraph("<b>Fornitore:</b> HydroAegis (attualmente in fase di costituzione formale e attribuzione P.IVA, con sede in Via Campagna 18, 21036 Gemonio - VA, email: info@hydroaegis.it), di seguito denominato \"Fornitore\" o \"HydroAegis\"", style_testo_eb),
                         Spacer(1, 4),
-                        Paragraph("<b>2. PERIODO DI PROVA GRATUITO (FASE 1):</b><br/>Il Fornitore concede al Committente un periodo di prova a titolo totalmente gratuito della durata di <b>7 (sette) giorni solari</b> a partire dall'attivazione delle credenziali. Durante tale periodo, il Committente potrà testare le funzionalità della piattaforma senza alcun onere.", style_testo_eb),
-                        Spacer(1, 4),
-                        Paragraph(f"<b>3. SOTTOSCRIZIONE AUTOMATICA (FASE 2):</b><br/>In assenza di formale disdetta inviata via email/PEC entro il settimo giorno di prova, il presente accordo <b>si convertirà automaticamente in un abbonamento a pagamento</b> con le seguenti condizioni:<br/>• Formula Commerciale: <b>{tipo_piano_eb}</b><br/>• Volume Incluso: Fino a <b>{report_inclusi_eb} Report Certificati</b> mensili.<br/>• <b>CANONE IMPONIBILE: € {prezzo_mensile_eb:.2f} / mese</b>", style_testo_eb),
-                        Spacer(1, 4),
-                        Paragraph("<b>4. CLAUSOLA FISCALE PRE-APERTURA:</b><br/>Il Committente prende formalmente atto che l'entità giuridica del Fornitore (HydroAegis) è attualmente in fase di formale costituzione e attribuzione del numero di Partita IVA. La prima fatturazione utile verrà emessa non appena la posizione fiscale sarà attiva, inglobando i canoni maturati a partire dalla data di conversione dell'abbonamento.", style_testo_eb),
-                        Spacer(1, 4),
-                        Paragraph("<b>5. NOTE LEGALI E LIMITAZIONE DI RESPONSABILITÀ:</b><br/>Il software costituisce uno strumento di supporto decisionale. La validazione tecnica dei dati e la classificazione alla norma EN 13508-2 restano ad esclusivo carico del tecnico abilitato del Committente. I dati inseriti non saranno utilizzati per l'addestramento di modelli IA pubblici (Privacy e GDPR).", style_testo_eb),
-                        Spacer(1, 10),
-                        Paragraph("<b>Luogo e Data:</b> _________________________ &nbsp;&nbsp;&nbsp;&nbsp; <b>Il Committente (Firma):</b> _________________________", style_testo_eb),
-                        Spacer(1, 14),
-                        Paragraph("Ai sensi e per gli effetti degli artt. 1341 e 1342 C.C., il Committente dichiara di approvare specificamente le clausole: <b>3</b> (Sottoscrizione Automatica), <b>4</b> (Clausola Fiscale Pre-Apertura) e <b>5</b> (Limitazione di Responsabilità).", style_firma_eb),
+                        Paragraph("<b>E</b>", style_testo_eb),
+                        Paragraph(f"<b>Cliente (Committente):</b> {cli_nome_eb}, P.IVA/C.F.: {cli_piva_eb}, Email: {cli_email_eb}, di seguito denominato \"Cliente\"", style_testo_eb),
                         Spacer(1, 8),
-                        Paragraph("<b>Il Committente (Seconda Firma Obbligatoria):</b> _________________________", style_testo_eb),
+                        Paragraph("<b>SI CONVIENE E SI STIPULA QUANTO SEGUE:</b>", style_testo_eb),
+                        Spacer(1, 6),
+                        Paragraph("<b>ART. 1 - OGGETTO DEL CONTRATTO E OBBLIGAZIONI DELLE PARTI</b><br/>HydroAegis si impegna a fornire al Cliente l'accesso in licenza d'uso alla propria piattaforma cloud di Intelligenza Artificiale per l'analisi forense e la classificazione (norma EN 13508-2) delle ispezioni video di reti fognarie e tubazioni. Il Cliente si impegna a utilizzare la piattaforma esclusivamente per i propri fini aziendali interni e a mantenere la stretta riservatezza sulle credenziali di accesso fornite.", style_testo_eb),
+                        Spacer(1, 4),
+                        Paragraph(f"<b>ART. 2 - PERIODO DI PROVA GRATUITO (FASE 1)</b><br/>HydroAegis concede al Cliente un periodo di prova a titolo totalmente gratuito della durata di <b>7 (sette) giorni solari</b> a partire dall'attivazione dell'account, comprensivo di <b>{crediti_prova_eb} report certificati gratuiti</b>. Durante tale periodo, il Cliente potrà valutare l'accuratezza del sistema senza alcun onere economico o vincolo.", style_testo_eb),
+                        Spacer(1, 4),
+                        Paragraph(f"<b>ART. 3 - SOTTOSCRIZIONE E CONVERSIONE AUTOMATICA (FASE 2)</b><br/>Qualora il Cliente non invii formale disdetta scritta (via email) entro e non oltre le ore 23:59 del settimo giorno di prova, il presente accordo <b>si convertirà in automatico in un regolare contratto di abbonamento</b> alle seguenti condizioni commerciali:<br/>• Formula Commerciale: <b>{tipo_piano_eb}</b><br/>• Volume Incluso: Fino a <b>{report_inclusi_eb} Report Certificati</b> al mese.<br/>• <b>CANONE IMPONIBILE: € {prezzo_mensile_eb:.2f} / mese</b>", style_testo_eb),
+                        Spacer(1, 4),
+                        Paragraph("<b>ART. 4 - CLAUSOLA FISCALE TRANSITORIA PRE-APERTURA</b><br/>Il Cliente prende atto ed accetta che l'entità giuridica HydroAegis è in via di definitiva attribuzione della Partita IVA. La prima fatturazione utile verrà emessa non appena la posizione fiscale sarà attiva, inglobando i canoni mensili maturati a partire dalla data di effettiva conversione in abbonamento.", style_testo_eb),
+                        Spacer(1, 4),
+                        Paragraph("<b>ART. 5 - LIMITAZIONE DI RESPONSABILITÀ (HUMAN-IN-THE-LOOP)</b><br/>La piattaforma SaaS costituisce esclusivamente uno strumento algoritmico di supporto decisionale. La validazione tecnica dei dati, la congruità alla norma e la responsabilità delle decisioni di cantiere restano a totale ed esclusivo carico del tecnico abilitato del Cliente. HydroAegis è manlevata da qualsiasi responsabilità per danni diretti o indiretti derivanti dall'utilizzo dei report generati.", style_testo_eb),
+                        Spacer(1, 10),
+                        Paragraph("<b>Luogo e Data:</b> _________________________ &nbsp;&nbsp;&nbsp;&nbsp; <b>Il Cliente (Firma):</b> _________________________", style_testo_eb),
+                        Spacer(1, 14),
+                        Paragraph("Ai sensi e per gli effetti degli artt. 1341 e 1342 C.C., il Cliente dichiara di aver letto, compreso e di approvare specificamente per iscritto le clausole di cui agli Articoli: <b>3</b> (Sottoscrizione e Conversione Automatica), <b>4</b> (Clausola Fiscale Transitoria) e <b>5</b> (Limitazione di Responsabilità).", style_firma_eb),
+                        Spacer(1, 8),
+                        Paragraph("<b>Il Cliente (Seconda Firma Obbligatoria):</b> _________________________", style_testo_eb),
                     ]
                     
                     doc_eb.build(story_eb)
@@ -567,17 +604,27 @@ else:
                                     st.session_state['delete_target'] = riga['codice_licenza']
                                     st.rerun()
                             with c_info:
+                                # Calcolo Costi e Margini (Visibile solo a te)
+                                report_fatti = riga.get('report_consumati', 0)
+                                costo_stimato_api = report_fatti * 0.15 # Costo medio di 15 centesimi a report con modello Flash
+                                prezzo_cliente = riga.get('prezzo', 0)
+                                margine_netto = prezzo_cliente - costo_stimato_api
+
                                 st.markdown(f"""
                                 <div class="{bg_class}">
                                     <div style="display: flex; justify-content: space-between; margin-bottom: 5px;">
                                         <span style="font-weight: bold; font-size: 16px;">{riga['cliente']}</span>
-                                        <span style="font-size: 14px; color: #38bdf8;">€ {riga.get('prezzo','N/D')} ({riga.get('frequenza','N/D')})</span>
+                                        <span style="font-size: 14px; color: #38bdf8;">€ {prezzo_cliente} ({riga.get('frequenza','N/D')})</span>
                                         <span style="font-family: monospace; color: #94a3b8;">{riga['codice_licenza']}</span>
                                     </div>
                                     <div style="display: flex; justify-content: space-between; font-size: 12px; color: #cbd5e1;">
                                         <span><b>User/Pass:</b> {riga.get('username','N/D')} / {riga.get('password','N/D')}</span>
-                                        <span><b>Report:</b> {riga.get('report_consumati',0)}/{riga.get('limite_report',50)}</span>
+                                        <span><b>Report:</b> {report_fatti}/{riga.get('limite_report',50)}</span>
                                         <span style="color: {'#10b981' if riga['attiva'] else '#ef4444'};"><b>Prox Rinnovo:</b> {riga.get('prossimo_rinnovo','N/D')}</span>
+                                    </div>
+                                    <div style="display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed #334155;">
+                                        <span style="color: #f43f5e;"><b>📉 Spesa API Google:</b> ~ {costo_stimato_api:.2f} €</span>
+                                        <span style="color: #10b981;"><b>💰 Margine Netto:</b> ~ {margine_netto:.2f} €</span>
                                     </div>
                                 </div>
                                 """, unsafe_allow_html=True)
@@ -663,77 +710,195 @@ else:
                                 st.error(f"⚠️ Errore locale: {e}")
                                 st.stop()
                                 
-                        # --- FASE 2: Chunking su Gemini 3.1 Pro ---
-                        modello_ideale = "gemini-3.1-pro-preview"
-                        model = genai.GenerativeModel(model_name=modello_ideale)
+                        # --- CONFIGURAZIONE MODELLI E DIZIONARI NORMATIVI ---
+                        modello_visione = "gemini-3.8-flash" # Veloce per l'estrazione frame-by-frame
+                        modello_perito = "gemini-3.1-pro-preview"    # Massima precisione per calcolo strutturale e QA
                         
+                        model_flash = genai.GenerativeModel(model_name=modello_visione)
+                        model_pro = genai.GenerativeModel(model_name=modello_perito)
+
+                        # --- SANITY CHECK AUTOMATICO (Primi 3 frame) ---
+                        with st.spinner("Verifica congruenza ambientale del flusso video..."):
+                            sample_check = [f["img"] for f in immagini_sospette[:3]]
+                            prompt_check = """Osserva questi fotogrammi. Rispondi SOLO con la parola 'OFFSHORE' se vedi un ambiente sottomarino/marino aperto (ROV, fondale sabbioso esterno, telemetria KP/DEPTH/DOL, condotta vista dall'esterno). 
+                            Rispondi SOLO con la parola 'FOGNATURA' se la telecamera è DENTRO un tubo chiuso (fognatura civile, scarico, pozzetti, PVC/cemento/gres visto dall'interno)."""
+                            try:
+                                esito_check = model_flash.generate_content(sample_check + [prompt_check]).text.strip().upper()
+                                if "OFFSHORE" in esito_check and tipo_ispezione == "Fognatura / Rete Stradale civile":
+                                    st.error("🚫 ERRORE DI CONGRUENZA: Hai selezionato 'Fognatura / Rete Stradale civile', ma il video mostra un'ispezione sottomarina esterna (Offshore ROV). Seleziona 'Tubazione Sottomarina (ROV)' per applicare gli standard DNV corretti. (Nessun credito è stato scalato).")
+                                    if os.path.exists(tmp_file_path): os.remove(tmp_file_path)
+                                    st.stop()
+                                elif "FOGNATURA" in esito_check and tipo_ispezione == "Tubazione Sottomarina (ROV)":
+                                    st.error("🚫 ERRORE DI CONGRUENZA: Hai selezionato 'Tubazione Sottomarina (ROV)', ma il video mostra l'interno di una condotta fognaria civile. Seleziona 'Fognatura / Rete Stradale civile' per applicare la norma EN 13508-2. (Nessun credito è stato scalato).")
+                                    if os.path.exists(tmp_file_path): os.remove(tmp_file_path)
+                                    st.stop()
+                            except Exception:
+                                pass # Se il check fallisce per rete, procede comunque
+
+                        # --- IMPOSTAZIONE REGOLE PER AMBIENTE (OFFSHORE DNV vs FOGNATURA EN 13508-2) ---
+                        if tipo_ispezione == "Tubazione Sottomarina (ROV)":
+                            standard_normativo = "DNV-ST-F101 / DNV-RP-F105 (Submarine Pipeline Systems)"
+                            ruolo = "Sei un Senior Subsea Pipeline Inspector certificato secondo gli standard offshore DNV-ST-F101, DNV-RP-F105 e IMCA."
+                            istruzioni_specifiche_fase1 = """
+                            STAI ANALIZZANDO L'ESTERNO DI UNA CONDOTTA SOTTOMARINA TRAMITE ROV.
+                            1. OCR TELEMETRICO OSD (OBBLIGATORIO): Leggi con precisione chirurgica i dati sovraimpressi nel video:
+                               - KP (Kilometer Post, es. KP 1.0994)
+                               - DEPTH (Profondità batimetrica in metri, es. 92.9 m)
+                               - DOL (Depth of Lowering / grado di interro, es. DOL -0.14 m o +0.45 m)
+                            2. CODICI EVENTO OFFSHORE AMMESSI (VIETATO USARE CODICI EN 13508-2 COME BAA/BDA/BAC):
+                               - [FREE SPAN]: Campata libera / tubo sospeso con luce passante sotto la generatrice inferiore (ore 06). Indica inizio, fine e touchdown point.
+                               - [FIELD JOINT]: Giunto saldato di campo / manicotto termoretraibile / marcatura numerica stencilata (es. "0088", "0089", "0094").
+                               - [ANODE]: Anodo sacrificale a bracciale (bracelet anode) per protezione catodica e relativo stato di consumo galvanico.
+                               - [COATING / CWC]: Stato del rivestimento anticorrosivo o Concrete Weight Coating.
+                               - [BURIAL / SCOUR]: Insabbiamento parziale, berme di sedimento o scalzamento.
+                               - [BIOFOULING / FAUNA]: Incrostazioni marine, organismi sessili o fauna bentonica.
+                               - [TURBIDITY]: Nube di limo/fango sollevata dai propulsori ROV che riduce la visibilità.
+                            3. FORMATO RIGA OBBLIGATORIO:
+                               • [KP esatto] | [DEPTH e DOL letti a video] | [CODICE EVENTO OFFSHORE] | [Posizione Oraria] | [Confidenza: ALTA/MEDIA/BASSA] - [Descrizione tecnica]
+                            """
+                            istruzioni_specifiche_fase3 = """
+                            STRUTTURA OBBLIGATORIA (STANDARD DNV):
+                            VIETATO USARE LA PAROLA 'POZZETTO' E VIETATI I CODICI EN 13508-2.
+                            
+                            REGOLE MATEMATICHE E FISICHE TASSATIVE:
+                            1. CALCOLO METRI DA KP: 1 KP equivale esattamente a 1000 metri. Quindi Lunghezza (m) = (KP_Fine - KP_Inizio) * 1000. 
+                               Esempio: da KP 1.1011 a KP 1.1040 = (1.1040 - 1.1011) * 1000 = 2.90 m (NON 29.00 m!). Verifica ogni singola sottrazione!
+                            2. EVENTI PUNTUALI vs CONTINUI: 
+                               - [FIELD JOINT], [ANODE] e singola [BIOFOULING / FAUNA] sono EVENTI PUNTUALI: indica UN SOLO KP centrale (es. "• KP 1.1022 | DOL: -0.50 m | [FIELD JOINT]...") SENZA intervallo e SENZA Lunghezza.
+                               - [FREE SPAN], [BURIAL / SCOUR], [COATING / CWC] e [TURBIDITY] sono EVENTI CONTINUI: unisci i tratti consecutivi dello stesso evento indicando "KP Inizio - KP Fine (Lunghezza: X.XX m)".
+                            3. SEQUENZA STENCIL: I giunti sono numerati in sequenza (es. 0088, 0089, 0090, 0091, 0092, 0093, 0094, 0095, 0096). Correggi eventuali errori ottici isolati (es. "1093" -> "0093") ed elimina duplicati dello stesso giunto.
+
+                            SEZIONE 1: RILEVAZIONE ANOMALIE E REGISTRO EVENTI (SURVEY LOG)
+                            Tratta sottomarina ispezionata: da KP [Inizio] a KP [Fine] (Sviluppo totale: [X.XX] m - Quota batimetrica media: [X] m).
+                            Ogni riga inizia OBBLIGATORIAMENTE con "• " seguito da spazio:
+                            • KP [Valore oppure Inizio - Fine (Lunghezza: X.XX m)] | DOL: [X.XX] m | [EVENTO DNV] | Ore [XX] | Confidenza: [XX]% - [Descrizione. Se visibilità < 75% per torbidità aggiungi: [REVISIONE MANUALE CONSIGLIATA - VISIBILITÀ DEGRADATA]]
+
+                            SEZIONE 2: CLASSIFICAZIONE SEVERITÀ E INTEGRITÀ (PIPELINE INTEGRITY RATING)
+                            (Paragrafo strutturato in Classe 1, Classe 2 e Classe 3 su consumo anodi a bracciale, integrità CWC e campate libere con le lunghezze reali corrette in metri).
+
+                            SEZIONE 3: VALUTAZIONE STRUTTURALE E SCREENING VIV (DNV-RP-F105)
+                            (Analisi statica, stima risonanza Vortex-Induced Vibrations in base alle lunghezze reali delle campate libere, protezione catodica e prescrizioni).
+                            """
+                        else:
+                            standard_normativo = "UNI EN 13508-2 (Condizioni degli scarichi e delle fognature all'esterno degli edifici)"
+                            ruolo = "Sei un Ingegnere Civile Idraulico e Ispettore Fognario Senior certificato UNI EN 13508-2."
+                            istruzioni_specifiche_fase1 = """
+                            STAI ANALIZZANDO UNA VIDEOISPEZIONE CCTV ALL'INTERNO DI UN COLLETTORE FOGNARIO CIVILE.
+                            1. TELEMETRIA OSD: Leggi con precisione assoluta la progressiva metrica impressa a video (in metri, es. 12.45 m), i codici pozzetto/nodo e l'inclinazione.
+                            2. IDENTIFICAZIONE MANUFATTO: Riconosci nei primi frame il materiale della tubazione (Calcestruzzo/CLS, PVC, Gres, PEAD, Muratura) e la forma della sezione (Circolare, Ovoidale).
+                            3. DIZIONARIO RIGIDO UNI EN 13508-2 (Usa codici + caratterizzatori):
+                               DIFETTI STRUTTURALI:
+                               - [BAA A / BAA B / BAA C]: Fessura/Frattura (A = Incrinatura chiusa, B = Frattura aperta, C = Frattura multipla/complessa) + orientamento.
+                               - [BAB]: Deformazione / Ovalizzazione della sezione (indica % stimata di schiacciamento).
+                               - [BAC]: Collasso / Crollo strutturale della parete o perdita di porzioni di tubo con terreno esposto.
+                               - [BAF A / BAF B / BAF C]: Difetto di giunzione (A = Giunto sfilato longitudinalmente, B = Giunto disassato radialmente/scalino, C = Guarnizione elastomerica sfilata/visibile).
+                               - [BAJ]: Superficie degradata / Corrosione da H2S / Aggregato o armatura esposta (per tubi in CLS).
+                               DIFETTI FUNZIONALI E IDRAULICI:
+                               - [BBA A / BBA C]: Depositi aderenti o sedimentati (A = Incrostazioni calcaree dure, C = Sabbia/Limo/Ghiaia sul fondo) + % riduzione sezione idraulica.
+                               - [BBB]: Intrusione di apparati radicali (radici fini o radici a massa dai giunti/allacci) + % riduzione sezione.
+                               - [BBC]: Ostacoli puntuali / Detriti / Corpi estranei intrusi.
+                               - [BBF A / BBF B / BBF C]: Infiltrazione di acqua di falda dall'esterno (A = Trasudamento, B = Gocciolamento, C = Getto continuo).
+                               ELEMENTI COSTRUTTIVI E ISPEZIONE:
+                               - [BDA]: Allacciamento laterale (specifica se conforme a filo parete, intruso/sporgente o danneggiato).
+                               - [BCD]: Nodo / Pozzetto di partenza o arrivo.
+                               - [BDC]: Telecamera sommersa / Avvallamento contropendenza (sags) / Visibilità azzerata da vapore o torbidità.
+                            4. FORMATO RIGA OBBLIGATORIO:
+                               • [Metri X.XX m] | [Codice EN 13508-2] | [Ore XX:00] | [Confidenza: ALTA/MEDIA/BASSA] - [Descrizione tecnica e % riduzione diametro]
+                            """
+                            istruzioni_specifiche_fase3 = """
+                            STRUTTURA OBBLIGATORIA DEL RAPPORTO PERITALE FOGNARIO (NORMA UNI EN 13508-2):
+                            
+                            REGOLE MATEMATICHE E FISICHE TASSATIVE:
+                            1. EVENTI PUNTUALI vs CONTINUI:
+                               - [BDA] (Allacciamento), [BAF] (Giunto difettoso), [BBC] (Ostacolo isolato) e [BCD] (Pozzetto) sono EVENTI PUNTUALI: indica UNA SOLA progressiva metrica secca (es. "• 14.30 m | [BDA]...").
+                               - [BBA] (Depositi sul fondo), [BAJ] (Corrosione parete), [BAA] (Fessura longitudinale estesa) e [BDC] (Tratto sommerso/avvallamento) sono EVENTI CONTINUI: accorpa i frame consecutivi indicando "da X.XX m a Y.YY m (Lunghezza: Z.ZZ m)" dove Z.ZZ = Y.YY - X.XX.
+                            2. Verifica l'esattezza matematica di ogni sottrazione metrica e ordina rigorosamente dalla progressiva 0.00 m fino a fine tratta.
+
+                            SEZIONE 1: RILEVAZIONE ANOMALIE E REGISTRO TELEVISIVO (CODIFICA UNI EN 13508-2)
+                            Scheda Tecnica Tratta: da Nodo/Pozzetto [Monte] a Nodo/Pozzetto [Valle] | Sviluppo ispezionato: [X.XX] m | Materiale rilevato: [Materiale] | Sezione: [Forma].
+                            Ogni riga deve iniziare OBBLIGATORIAMENTE con "• " seguito da spazio:
+                            • [Metri X.XX m oppure da X.XX m a Y.YY m (Lunghezza: Z.ZZ m)] | [Codice EN 13508-2] | Ore [XX:00] | Confidenza: [XX]% - [Descrizione tecnica, apertura fessura in mm o % riduzione sezione idraulica. Se visibilità < 75% aggiungi: [REVISIONE MANUALE CONSIGLIATA - VISIBILITÀ DEGRADATA]]
+
+                            SEZIONE 2: CLASSIFICAZIONE DI GRAVITÀ E INDICE IQI (STATO STRUTTURALE vs FUNZIONALE)
+                            Suddividi l'analisi in due paragrafi distinti:
+                            - Stato Strutturale (Classi di gravità da 1 a 5): valutazione di fessurazioni (BAA), giunti disassati (BAF), deformazioni (BAB), corrosione (BAJ) o crolli (BAC).
+                            - Stato Funzionale e Idraulico: valutazione della perdita di officiosità idraulica causata da sedimenti (BBA), radici (BBB), allacci intrusi (BDA), infiltrazioni parassite (BBF) o contropendenze/ristagni (BDC).
+
+                            SEZIONE 3: PIANO DI MANUTENZIONE E RISANAMENTO (TRENCHLESS / NO-DIG vs SCAVO)
+                            Prescrizioni operative mirate sulle progressive esatte rilevate nella Sezione 1:
+                            1. Interventi Preliminari: Lavaggio idrodinamico ad alta pressione (Canal-Jet) per rimozione depositi [BBA] e fresatura robotica per radici [BBB] o allacci sporgenti [BDA].
+                            2. Risanamento Non Distruttivo (No-Dig / Trenchless): dove applicabile, indica posizionamento di Packer puntuali (Part-Lining) sui giunti/fessure isolate o calza continua termoindurente (Relining CIPP - UNI EN ISO 11296-4).
+                            3. Ripristino a Cielo Aperto: prescrivi scavo tradizionale solo in caso di collasso strutturale [BAC] o deformazione severa > 15%.
+                            """
+
+                        st.session_state['standard_usato'] = standard_normativo
+
+                        # --- FASE 2: Analisi Visiva a Blocchi ---
                         bozze_parziali = []
-                        batch_size = 150 # Numero sicuro per non sforare i token
-                        
-                        ruolo = "Sei un Ingegnere Ispettore certificato EN 13508-2." if tipo_ispezione == "Tubazione Sottomarina (ROV)" else "Sei un Ingegnere Civile certificato EN 13508-2."
+                        batch_size = 80 # Ottimale per non perdere dettagli telemetrici nei numeri piccoli
                         
                         progress_bar = st.progress(0)
                         totale_batch = (len(immagini_sospette) // batch_size) + (1 if len(immagini_sospette) % batch_size > 0 else 0)
                         
                         for i in range(0, len(immagini_sospette), batch_size):
                             numero_batch = (i // batch_size) + 1
-                            with st.spinner(f"Fase 2/3: Perizia IA Cloud... (Analisi blocco {numero_batch} di {totale_batch})"):
-                                batch_corrente = immagini_sospette[i:i + batch_size]
+                            with st.spinner(f"Fase 2/3: Scansione Telemetrica e Visiva... (Blocco {numero_batch} di {totale_batch})"):
+                                batch_slice = immagini_sospette[i:i + batch_size]
+                                
+                                contenuto_batch = []
+                                for item in batch_slice:
+                                    contenuto_batch.append(f"Frame al minuto {item['timestamp']}:")
+                                    contenuto_batch.append(item["img"])
                                 
                                 prompt_fase1 = f"""{ruolo}
-                                Stai analizzando un frammento di un'ispezione video.
-                                REGOLE TASSATIVE (PENA IL FALLIMENTO DELLA PERIZIA):
-                                1. OCR TELEMETRICO: Estrai la distanza esatta in metri impressa in ogni fotogramma.
-                                2. ZERO RIASSUNTI (DETTAGLIO CLINICO): Segnala OGNI SINGOLA anomalia visibile (fessure, radici, allacci, detriti, livelli d'acqua). Estrai tutto, non accorpare i metri e non omettere nulla.
-                                3. FORMATO OBBLIGATORIO: Ogni anomalia trovata deve iniziare TASSATIVAMENTE con il simbolo "•".
-                                
-                                Usa ESATTAMENTE questo formato per ogni difetto rilevato:
-                                • [Distanza esatta] - [Difetto e Descrizione Clinica]
+                                Analizza questa sequenza ordinata di fotogrammi estratti dal video d'ispezione.
+                                {istruzioni_specifiche_fase1}
+                                REGOLE TASSATIVE:
+                                - Non inventare MAI numeri telemetrici: leggi esattamente i caratteri stampati nell'OSD del video.
+                                - Se un evento continuo prosegue su più fotogrammi, riporta la quota di inizio e la quota di fine.
+                                - Ogni riga di output deve iniziare TASSATIVAMENTE con il simbolo "•".
                                 """
                                 
                                 try:
-                                    response = model.generate_content(batch_corrente + [prompt_fase1])
+                                    response = model_flash.generate_content(contenuto_batch + [prompt_fase1])
                                     bozze_parziali.append(response.text)
                                     progress_bar.progress(numero_batch / totale_batch)
-                                    time.sleep(2) # Pausa di respiro per le API
+                                    time.sleep(1.5)
                                 except Exception as e:
                                     st.error(f"⚠️ Errore API Google sul blocco {numero_batch}: {e}")
                                     st.stop()
                                     
                         bozza_totale = "\n\n".join(bozze_parziali)
                                 
-                        # --- FASE 3: QA e Generazione Referto ---        
-                        with st.spinner("Fase 3/3: Applicazione QA, Calcolo IQI e Revisione Ortografica Peritale..."):
+                        # --- FASE 3 (UNICA!): Consolidamento Eventi, QA e Generazione Referto con Gemini Pro ---        
+                        with st.spinner("Fase 3/3: Consolidamento metrico, Calcolo Strutturale e QA Peritale..."):
                             try:
-                                prompt_2 = f"""Sei un Ingegnere Capo. Unisci questi appunti parziali in un RAPPORTO TECNICO.
+                                prompt_2 = f"""{ruolo}
+                                Agisci come Ingegnere Capo Revisore. Unisci e consolida questi rilievi parziali in un RAPPORTO TECNICO CERTIFICATO definitivo.
+                                
+                                RILIEVI GREZZI DAI BLOCCHI VIDEO:
                                 {bozza_totale}
                                 
-                                REGOLE TASSATIVE DI FORMATTAZIONE:
-                                1. DIVIETO ASSOLUTO DI PREAMBOLI: NON scrivere titoli generali, non inserire date, non inserire formule di conversione (es. ft=m).
-                                2. INIZIA DIRETTAMENTE con le parole "SEZIONE 1: RILEVAZIONE ANOMALIE".
-                                3. FORMATO ELENCO OBBLIGATORIO: Ogni singola riga delle anomalie deve iniziare con il simbolo "• ". Non dimenticarlo mai.
+                                REGOLE TASSATIVE DI CONSOLIDAMENTO E FORMATTAZIONE:
+                                1. DIVIETO ASSOLUTO DI PREAMBOLI: Non scrivere introduzioni, saluti o titoli generali. INIZIA DIRETTAMENTE con "SEZIONE 1:".
+                                2. CONSOLIDAMENTO EVENTI: Unisci i tratti consecutivi dello stesso evento continuo indicando l'intervallo esatto e la lunghezza reale in metri; riporta invece gli eventi puntuali con una sola quota secca.
+                                3. COERENZA CRONOLOGICA E METRICA: Ordina tutte le voci rigorosamente per progressiva metrica/KP crescente, correggendo eventuali refusi ottici.
+                                4. OGNI SINGOLA RIGA della Sezione 1 deve iniziare con il simbolo "• ".
                                 
-                                STRUTTURA OBBLIGATORIA:
-                                SEZIONE 1: RILEVAZIONE ANOMALIE
-                                Tratta ispezionata: dal Pozzetto [Nodo] al Pozzetto [Nodo].
-                                • [Distanza m] | [Codice EN 13508-2] | [Posizione Orologio] - [Descrizione]
-
-                                SEZIONE 2: CLASSIFICAZIONE IQI
-                                (Paragrafo tecnico discorsivo sull'Indice di Priorità da 1 a 5).
-
-                                SEZIONE 3: VALUTAZIONE STRUTTURALE
-                                (Analisi statica e azioni correttive).
+                                {istruzioni_specifiche_fase3}
                                 """
                                 
-                                testo_generato = model.generate_content(prompt_2).text
+                                testo_generato = model_pro.generate_content(prompt_2).text
                                 st.session_state['report_text'] = pulisci_testo_ia(testo_generato)
                                 
                                 if os.path.exists(tmp_file_path): os.remove(tmp_file_path)
+                                nuovo_consumo = report_fatti + 1
+                                supabase.table("licenze").update({"report_consumati": nuovo_consumo}).eq("codice_licenza", st.session_state['codice_licenza']).execute()
                                 
                             except Exception as e:
                                 st.error(f"⚠️ Errore certificazione finale: {e}")
                                 st.stop()
-
+                                    
         if 'report_text' in st.session_state:
             st.success("✅ Analisi completata! (Un credito è stato regolarmente scalato dal tuo abbonamento).")
             testo_revisionato = st.text_area("Bozza Certificata (Modificabile)", value=st.session_state['report_text'], height=400)
@@ -753,9 +918,11 @@ else:
 
                 story = []
                 data_odierna = datetime.now(ZoneInfo("Europe/Rome")).strftime("%d/%m/%Y - %H:%M")
+                standard_pdf = st.session_state.get('standard_usato', "DNV-ST-F101 / DNV-RP-F105" if tipo_ispezione == "Tubazione Sottomarina (ROV)" else "UNI EN 13508-2")
+                
                 table_header = Table([
                     [Paragraph("<b>HYDROAEGIS AI | RAPPORTO TECNICO CERTIFICATO</b>", style_header_title), Paragraph(f"<b>Data Emissione:</b> {data_odierna}", style_meta)],
-                    [Paragraph("<b>Standard di Riferimento:</b> EN 13508-2 | Motore Enterprise", style_header_sub), Paragraph(f"<b>Ambiente:</b> {tipo_ispezione}", style_meta)],
+                    [Paragraph(f"<b>Standard di Riferimento:</b> {standard_pdf}", style_header_sub), Paragraph(f"<b>Ambiente:</b> {tipo_ispezione}", style_meta)],
                     [Paragraph(f"<b>Committente:</b> {cliente_nome}", style_meta), Paragraph("<b>Stato Procedura:</b> Convalidato e Revisionato", style_meta)]
                 ], colWidths=[340, 200])
                 table_header.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#f8fafc")), ('BOX', (0,0), (-1,-1), 1, colors.HexColor("#cbd5e1")), ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor("#e2e8f0")), ('PADDING', (0,0), (-1,-1), 6)]))
